@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<title>Graph Visualizer</title>
+<style>
+  :root {
+    --bg:        #f5f7fa;
+    --panel:     #ffffff;
+    --border:    #cfd8dc;
+    --text:      #1f2933;
+    --muted:     #607d8b;
+    --accent:    #1565c0;
+    --accent-2:  #0d47a1;
+    --selection: #ffb300;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100%;
+    overflow: hidden;
+  }
+  body { display: flex; flex-direction: column; }
+  header {
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex; gap: 16px; align-items: center;
+    flex: 0 0 auto;
+  }
+  header h1 { margin: 0; font-size: 14px; color: var(--accent); }
+  header .stats { color: var(--muted); font-size: 12px; }
+  header label { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  header select, header button {
+    padding: 3px 6px;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: #fff;
+  }
+
+  .canvas-wrap {
+    flex: 1 1 auto;
+    overflow: hidden;
+    background:
+      linear-gradient(0deg, transparent 24%, rgba(0,0,0,0.04) 25%, rgba(0,0,0,0.04) 26%, transparent 27%, transparent 74%, rgba(0,0,0,0.04) 75%, rgba(0,0,0,0.04) 76%, transparent 77%),
+      linear-gradient(90deg, transparent 24%, rgba(0,0,0,0.04) 25%, rgba(0,0,0,0.04) 26%, transparent 27%, transparent 74%, rgba(0,0,0,0.04) 75%, rgba(0,0,0,0.04) 76%, transparent 77%);
+    background-size: 40px 40px;
+    cursor: grab;
+  }
+  .canvas-wrap.panning { cursor: grabbing; }
+  .canvas-wrap.dragging { cursor: grabbing; }
+
+  svg.canvas { width: 100%; height: 100%; display: block; user-select: none; }
+
+  .node rect.body {
+    stroke: #455a64;
+    stroke-width: 1.2;
+    cursor: pointer;
+    transition: filter 0.1s ease;
+    rx: 6;
+    ry: 6;
+  }
+  .node text.label {
+    font-size: 13px;
+    font-weight: 600;
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    fill: #1f2933;
+  }
+  .node:hover rect.body { filter: brightness(1.05); }
+  .node.selected rect.body {
+    stroke: var(--selection);
+    stroke-width: 3;
+  }
+  .node.is-url rect.body { stroke-dasharray: 5 3; }
+  .node.dragging rect.body {
+    filter: drop-shadow(0 4px 8px rgba(0,0,0,0.25));
+    stroke-width: 2;
+  }
+
+  .edge path.visible {
+    stroke-width: 1.8;
+    fill: none;
+    opacity: 0.9;
+    pointer-events: stroke;
+  }
+  .edge path.hit {
+    stroke: transparent;
+    stroke-width: 14;
+    fill: none;
+    cursor: pointer;
+  }
+  .edge text.label {
+    font-size: 11px;
+    font-weight: 500;
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    paint-order: stroke;
+    stroke: #fff;
+    stroke-width: 4;
+    fill: #1f2933;
+  }
+  .edge:hover path.visible { stroke-width: 2.6; opacity: 1; }
+  .edge.selected path.visible {
+    stroke-width: 3;
+    filter: drop-shadow(0 0 2px var(--selection));
+  }
+
+  #tooltip {
+    position: fixed;
+    display: none;
+    pointer-events: none;
+    background: rgba(33, 33, 33, 0.92);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    z-index: 1000;
+    max-width: 280px;
+    line-height: 1.4;
+    transition: opacity 0.1s ease;
+  }
+
+  #rendering {
+    position: fixed; inset: 0;
+    background: rgba(255,255,255,0.6);
+    display: flex; align-items: center; justify-content: center;
+    font: 14px sans-serif;
+    color: var(--muted);
+    z-index: 50;
+    pointer-events: none;
+  }
+  #rendering.hidden { display: none; }
+
+  .legend {
+    display: flex; gap: 12px; font-size: 11px; color: var(--muted);
+  }
+  .legend .swatch {
+    display: inline-block; width: 12px; height: 12px;
+    vertical-align: middle;
+    border: 1px solid #888;
+    margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Graph Visualizer</h1>
+  <span class="stats" id="stats">…</span>
+  <label>Layout:
+    <select id="layout-select">
+      <option value="hierarchical">Hierarchical</option>
+      <option value="radial">Radial</option>
+      <option value="force">Force-Directed</option>
+    </select>
+  </label>
+  <button id="export-png" type="button">Als PNG exportieren</button>
+  <span class="legend">
+    <span><span class="swatch" style="background:#FF0000"></span>A</span>
+    <span><span class="swatch" style="background:#FFFF00"></span>C/D/E</span>
+    <span><span class="swatch" style="background:#FFFFFF"></span>Sonstige</span>
+  </span>
+</header>
+
+<div class="canvas-wrap" id="canvas-wrap">
+  <svg class="canvas" id="svg-canvas" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrow-default" viewBox="0 -5 10 10" refX="9" refY="0"
+              markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0,-5 L10,0 L0,5 z" fill="context-stroke"/>
+      </marker>
+    </defs>
+    <g id="viewport">
+      <g id="edges-layer"></g>
+      <g id="nodes-layer"></g>
+    </g>
+  </svg>
+</div>
+
+<div id="tooltip"></div>
+<div id="rendering">Rendering graph…</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // Hinweis: Die Callback-Namen unten MÜSSEN exakt den Namen entsprechen,
+  // mit denen die BrowserFunctions in Java registriert sind
+  // (siehe GraphWidget: "javaOnNodeClick", "javaOnNodeSelect",
+  //  "javaOnEdgeClick", "javaOnEdgeSelect", "javaOnLayoutChange").
+
+  const NODE_W = 90;
+  const NODE_H = 40;
+
+  const state = {
+    model: null,
+    nodesById: new Map(),
+    edgesById: new Map(),
+    selectedNode: null,
+    selectedEdge: null,
+    view: { tx: 0, ty: 0, scale: 1 },
+    panning: false,
+    panStart: null,
+    curvatures: [],
+    dragNode: null,   // { id, g, startWorldX, startWorldY, startScreenX, startScreenY, moved }
+  };
+
+  const svg         = document.getElementById('svg-canvas');
+  const viewport    = document.getElementById('viewport');
+  const edgesLayer  = document.getElementById('edges-layer');
+  const nodesLayer  = document.getElementById('nodes-layer');
+  const tooltipEl   = document.getElementById('tooltip');
+  const renderingEl = document.getElementById('rendering');
+  const statsEl     = document.getElementById('stats');
+  const layoutSel   = document.getElementById('layout-select');
+  const wrap        = document.getElementById('canvas-wrap');
+
+  function svgEl(tag, attrs) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  // ============================================================
+  // Tooltip
+  // ============================================================
+  function showTooltip(text, x, y) {
+    if (!text) { hideTooltip(); return; }
+    tooltipEl.textContent = text;
+    tooltipEl.style.display = 'block';
+    tooltipEl.style.opacity = '1';
+    let left = x + 12;
+    let top  = y - tooltipEl.offsetHeight - 12;
+    if (left + tooltipEl.offsetWidth  > window.innerWidth) left = x - tooltipEl.offsetWidth - 12;
+    if (top < 0) top = y + 16;
+    tooltipEl.style.left = left + 'px';
+    tooltipEl.style.top  = top  + 'px';
+  }
+  function hideTooltip() {
+    tooltipEl.style.opacity = '0';
+    tooltipEl.style.display = 'none';
+  }
+
+  // ============================================================
+  // Pan / Zoom
+  // ============================================================
+  function applyTransform() {
+    viewport.setAttribute('transform',
+      `translate(${state.view.tx}, ${state.view.ty}) scale(${state.view.scale})`);
+  }
+
+  wrap.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.node') || e.target.closest('.edge')) return;
+    state.panning = true;
+    state.panStart = { x: e.clientX - state.view.tx, y: e.clientY - state.view.ty };
+    wrap.classList.add('panning');
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (state.dragNode) { onDragMove(e); return; }
+    if (!state.panning) return;
+    state.view.tx = e.clientX - state.panStart.x;
+    state.view.ty = e.clientY - state.panStart.y;
+    applyTransform();
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (state.dragNode) { endDragNode(e); return; }
+    state.panning = false;
+    wrap.classList.remove('panning');
+  });
+
+  // ============================================================
+  // Node-Drag
+  // ============================================================
+  function startDragNode(nodeId, evt) {
+    const n = state.nodesById.get(nodeId);
+    if (!n) return;
+    const g = nodesLayer.querySelector(`.node[data-id="${cssEscape(nodeId)}"]`);
+    if (!g) return;
+    state.dragNode = {
+      id: nodeId,
+      g: g,
+      startWorldX: n.x || 0,
+      startWorldY: n.y || 0,
+      startScreenX: evt.clientX,
+      startScreenY: evt.clientY,
+      moved: false,
+    };
+    g.classList.add('dragging');
+    wrap.classList.add('dragging');
+    // gezogene Node nach vorn holen (über andere Nodes legen)
+    nodesLayer.appendChild(g);
+  }
+
+  function onDragMove(evt) {
+    const d = state.dragNode;
+    if (!d) return;
+    const dxScreen = evt.clientX - d.startScreenX;
+    const dyScreen = evt.clientY - d.startScreenY;
+    if (!d.moved && (Math.abs(dxScreen) + Math.abs(dyScreen)) > 3) {
+      d.moved = true;
+    }
+    if (!d.moved) return;
+    // Bildschirm-Delta / Zoom = Welt-Delta
+    const dx = dxScreen / state.view.scale;
+    const dy = dyScreen / state.view.scale;
+    const newX = d.startWorldX + dx;
+    const newY = d.startWorldY + dy;
+    d.g.setAttribute('transform', `translate(${newX}, ${newY})`);
+    const n = state.nodesById.get(d.id);
+    if (n) { n.x = newX; n.y = newY; }
+    updateEdgesForNode(d.id);
+  }
+
+  function endDragNode(evt) {
+    const d = state.dragNode;
+    if (!d) return;
+    d.g.classList.remove('dragging');
+    wrap.classList.remove('dragging');
+    if (d.moved) {
+      const n = state.nodesById.get(d.id);
+      if (n && window.javaOnNodeMoved) {
+        try { window.javaOnNodeMoved(n.id, String(n.x), String(n.y)); }
+        catch (e) { console.error('javaOnNodeMoved failed', e); }
+      }
+    }
+    state.dragNode = null;
+  }
+
+  /** Pfad + Label aller Edges neu berechnen, die an {@code nodeId} hängen. */
+  function updateEdgesForNode(nodeId) {
+    const edges = state.model && state.model.edges || [];
+    for (let idx = 0; idx < edges.length; idx++) {
+      const e = edges[idx];
+      if (e.from !== nodeId && e.to !== nodeId) continue;
+      const gEl = edgesLayer.querySelector(`.edge[data-id="${cssEscape(e.id)}"]`);
+      if (!gEl) continue;
+      const from = state.nodesById.get(e.from);
+      const to   = state.nodesById.get(e.to);
+      if (!from || !to) continue;
+      const fw = from.w || NODE_W, fh = from.h || NODE_H;
+      const tw = to.w   || NODE_W, th = to.h   || NODE_H;
+      const fc = { x: (from.x || 0) + fw / 2, y: (from.y || 0) + fh / 2 };
+      const tc = { x: (to.x   || 0) + tw / 2, y: (to.y   || 0) + th / 2 };
+      const dx = tc.x - fc.x, dy = tc.y - fc.y;
+      const len = Math.max(0.001, Math.sqrt(dx * dx + dy * dy));
+      const ux = dx / len, uy = dy / len;
+      const p1 = rectExitPoint(fc.x, fc.y,  ux,  uy, fw, fh);
+      const p2 = rectExitPoint(tc.x, tc.y, -ux, -uy, tw, th);
+      const curvature = state.curvatures[idx] || 0;
+      const ctrl = bezierCtrl(p1, p2, curvature);
+      const dAttr = pathD(p1, ctrl, p2);
+      const mid = curveMid(p1, ctrl, p2);
+      const visible = gEl.querySelector('path.visible');
+      const hit     = gEl.querySelector('path.hit');
+      const label   = gEl.querySelector('text.label');
+      if (visible) visible.setAttribute('d', dAttr);
+      if (hit)     hit.setAttribute('d', dAttr);
+      if (label)  { label.setAttribute('x', mid.x); label.setAttribute('y', mid.y - 4); }
+    }
+  }
+  wrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    const rect = svg.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    state.view.tx = mx - (mx - state.view.tx) * factor;
+    state.view.ty = my - (my - state.view.ty) * factor;
+    state.view.scale *= factor;
+    state.view.scale = Math.max(0.2, Math.min(4, state.view.scale));
+    applyTransform();
+  }, { passive: false });
+
+  // ============================================================
+  // Geometrie
+  // ============================================================
+
+  /** Schnittpunkt Strahl (cx,cy)+(ux,uy)*t mit Rechteckskante. */
+  function rectExitPoint(cx, cy, ux, uy, w, h) {
+    const hx = w / 2, hy = h / 2;
+    const ax = Math.abs(ux), ay = Math.abs(uy);
+    const tx = ax < 1e-9 ? Infinity : hx / ax;
+    const ty = ay < 1e-9 ? Infinity : hy / ay;
+    const t  = Math.min(tx, ty);
+    return { x: cx + ux * t, y: cy + uy * t };
+  }
+
+  /** Bezier-Kontrollpunkte. curvature = -2..2 (0 = gerade). */
+  function bezierCtrl(p1, p2, curvature) {
+    const dx = p2.x - p1.x, dy = p2.y - p1.y;
+    const len = Math.max(0.001, Math.sqrt(dx * dx + dy * dy));
+    // Senkrechte (um 90° gedreht)
+    const px = -dy / len, py = dx / len;
+    const offsetMag = curvature * Math.min(180, len * 0.55);
+    return {
+      c1: { x: p1.x + dx * 0.25 + px * offsetMag,
+            y: p1.y + dy * 0.25 + py * offsetMag },
+      c2: { x: p2.x - dx * 0.25 + px * offsetMag,
+            y: p2.y - dy * 0.25 + py * offsetMag },
+    };
+  }
+
+  function curveMid(p1, ctrl, p2) {
+    return {
+      x: (p1.x + 3 * ctrl.c1.x + 3 * ctrl.c2.x + p2.x) / 8,
+      y: (p1.y + 3 * ctrl.c1.y + 3 * ctrl.c2.y + p2.y) / 8,
+    };
+  }
+
+  function pathD(p1, ctrl, p2) {
+    return `M ${p1.x} ${p1.y} C ${ctrl.c1.x} ${ctrl.c1.y}, ` +
+           `${ctrl.c2.x} ${ctrl.c2.y}, ${p2.x} ${p2.y}`;
+  }
+
+  /** Berechnet Krümmung pro Edge:
+   *  1) Parallele Kanten werden gespreizt.
+   *  2) Gleiche Ziele werden eingefächert (Fan-In).
+   *  3) Gleiche Quellen werden ausgefächert (Fan-Out).
+   */
+  function computeCurvatures(edges) {
+    const curvatures = edges.map(() => 0);
+    function groupBy(keyFn) {
+      const m = new Map();
+      edges.forEach((e, i) => {
+        const k = keyFn(e);
+        if (!m.has(k)) m.set(k, []);
+        m.get(k).push(i);
+      });
+      return m;
+    }
+    function spread(group, weight) {
+      if (group.length <= 1) return;
+      group.forEach((idx, position) => {
+        curvatures[idx] += (position - (group.length - 1) / 2) * weight;
+      });
+    }
+    const parallel = groupBy((e) => {
+      const lo = e.from < e.to ? e.from : e.to;
+      const hi = e.from < e.to ? e.to   : e.from;
+      return lo + '|' + hi;
+    });
+    parallel.forEach((g) => spread(g, 1.0));
+    groupBy((e) => e.to).forEach((g) => spread(g, 0.8));
+    groupBy((e) => e.from).forEach((g) => spread(g, 0.8));
+    return curvatures;
+  }
+
+  // ============================================================
+  // Rendering
+  // ============================================================
+  window.__render = function () {
+    renderingEl.classList.remove('hidden');
+    setTimeout(doRender, 16);
+  };
+
+  function doRender() {
+    state.model = window.__model;
+    if (!state.model) {
+      renderingEl.textContent = 'No model loaded.';
+      return;
+    }
+
+    state.nodesById.clear();
+    state.edgesById.clear();
+    (state.model.nodes || []).forEach(n => state.nodesById.set(n.id, n));
+    (state.model.edges || []).forEach(e => state.edgesById.set(e.id, e));
+
+    statsEl.textContent =
+      `${state.model.stats.nodes} Knoten, ${state.model.stats.edges} Kanten` +
+      (state.model.layout ? ` · ${state.model.layout.algorithm} ` +
+        `(${Math.round(state.model.layout.width)}×${Math.round(state.model.layout.height)})` : '');
+    if (state.model.layout && state.model.layout.algorithm) {
+      layoutSel.value = state.model.layout.algorithm;
+    }
+
+    state.selectedNode = null;
+    state.selectedEdge = null;
+    edgesLayer.innerHTML = '';
+    nodesLayer.innerHTML = '';
+
+    state.curvatures = computeCurvatures(state.model.edges || []);
+
+    drawEdges(state.model.edges || []);
+    drawNodes(state.model.nodes || []);
+
+    fitToView();
+
+    renderingEl.classList.add('hidden');
+  }
+
+  function drawNodes(nodes) {
+    nodes.forEach((n) => {
+      const w = n.w || NODE_W;
+      const h = n.h || NODE_H;
+      const g = svgEl('g', {
+        class: 'node' + (n.url ? ' is-url' : ''),
+        'data-id': n.id,
+        'data-url': n.url || '',
+        transform: `translate(${n.x}, ${n.y})`,
+      });
+      const rect = svgEl('rect', {
+        class: 'body',
+        width: w,
+        height: h,
+        fill: n.color || '#cccccc',
+      });
+      const text = svgEl('text', {
+        class: 'label',
+        x: w / 2,
+        y: h / 2,
+      });
+      text.textContent = n.name || n.id;
+      g.appendChild(rect);
+      g.appendChild(text);
+      nodesLayer.appendChild(g);
+
+      g.addEventListener('mousedown', (e) => {
+        // Drag hat Vorrang vor Pan — startDragNode liest die aktuelle
+        // Welt-Position aus dem Model, daher ist Reihenfolge wichtig.
+        startDragNode(n.id, e);
+      });
+      g.addEventListener('click', (e) => {
+        // Nach kurzem Mousedown ohne nennenswerte Bewegung → Click
+        if (state.dragNode && state.dragNode.moved) {
+          e.stopPropagation();
+          return;
+        }
+        e.stopPropagation();
+        onNodeClick(n.id, n.url || null);
+      });
+      g.addEventListener('mouseenter', (e) => {
+        if (n.tooltip) showTooltip(n.tooltip, e.clientX, e.clientY);
+      });
+      g.addEventListener('mousemove', (e) => {
+        if (n.tooltip && !state.dragNode) showTooltip(n.tooltip, e.clientX, e.clientY);
+      });
+      g.addEventListener('mouseleave', hideTooltip);
+    });
+  }
+
+  function drawEdges(edges) {
+    edges.forEach((e, idx) => {
+      const from = state.nodesById.get(e.from);
+      const to   = state.nodesById.get(e.to);
+      if (!from || !to) return;
+
+      const fw = from.w || NODE_W, fh = from.h || NODE_H;
+      const tw = to.w   || NODE_W, th = to.h   || NODE_H;
+      const fc = { x: (from.x || 0) + fw / 2, y: (from.y || 0) + fh / 2 };
+      const tc = { x: (to.x   || 0) + tw / 2, y: (to.y   || 0) + th / 2 };
+      const dx = tc.x - fc.x, dy = tc.y - fc.y;
+      const len = Math.max(0.001, Math.sqrt(dx * dx + dy * dy));
+      const ux = dx / len, uy = dy / len;
+
+      const p1 = rectExitPoint(fc.x, fc.y,  ux,  uy, fw, fh);
+      const p2 = rectExitPoint(tc.x, tc.y, -ux, -uy, tw, th);
+
+      const curvature = state.curvatures[idx] || 0;
+      const ctrl = bezierCtrl(p1, p2, curvature);
+      const d = pathD(p1, ctrl, p2);
+      const mid = curveMid(p1, ctrl, p2);
+
+      const g = svgEl('g', {
+        class: 'edge',
+        'data-id': e.id,
+      });
+
+      const visible = svgEl('path', {
+        class: 'visible',
+        d: d,
+        stroke: e.color || '#000000',
+        'marker-end': 'url(#arrow-default)',
+      });
+      const hit = svgEl('path', {
+        class: 'hit',
+        d: d,
+      });
+      const label = svgEl('text', {
+        class: 'label',
+        x: mid.x,
+        y: mid.y - 4,
+      });
+      label.textContent = e.name || '';
+
+      g.appendChild(visible);
+      g.appendChild(hit);
+      g.appendChild(label);
+      edgesLayer.appendChild(g);
+
+      g.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        onEdgeClick(e.id);
+      });
+      g.addEventListener('mouseenter', (evt) => {
+        if (e.tooltip) showTooltip(e.tooltip, evt.clientX, evt.clientY);
+      });
+      g.addEventListener('mousemove', (evt) => {
+        if (e.tooltip) showTooltip(e.tooltip, evt.clientX, evt.clientY);
+      });
+      g.addEventListener('mouseleave', hideTooltip);
+    });
+  }
+
+  function fitToView() {
+    if (!state.model || !state.model.nodes || state.model.nodes.length === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    state.model.nodes.forEach(n => {
+      const x = n.x || 0, y = n.y || 0;
+      const w = n.w || NODE_W, h = n.h || NODE_H;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + w > maxX) maxX = x + w;
+      if (y + h > maxY) maxY = y + h;
+    });
+    const bboxW = Math.max(1, maxX - minX);
+    const bboxH = Math.max(1, maxY - minY);
+    const rect = svg.getBoundingClientRect();
+    const scale = Math.min(rect.width / (bboxW + 80), rect.height / (bboxH + 80), 1.5);
+    state.view.scale = scale;
+    state.view.tx = (rect.width  - bboxW * scale) / 2 - minX * scale;
+    state.view.ty = (rect.height - bboxH * scale) / 2 - minY * scale;
+    applyTransform();
+  }
+
+  // ============================================================
+  // Selektion
+  // ============================================================
+  function clearSelection() {
+    nodesLayer.querySelectorAll('.node.selected').forEach(n => n.classList.remove('selected'));
+    edgesLayer.querySelectorAll('.edge.selected').forEach(e => e.classList.remove('selected'));
+  }
+
+  function onNodeClick(id, url) {
+    const g = nodesLayer.querySelector(`.node[data-id="${cssEscape(id)}"]`);
+    if (!g) return;
+    const wasSelected = g.classList.contains('selected');
+    clearSelection();
+    if (wasSelected) {
+      setNodeSelected(id, false);
+    } else {
+      g.classList.add('selected');
+      setNodeSelected(id, true);
+    }
+    if (window.javaOnNodeClick) window.javaOnNodeClick(id, url || '');
+  }
+
+  function setNodeSelected(id, selected) {
+    if (window.javaOnNodeSelect) window.javaOnNodeSelect(id, selected ? 'true' : 'false');
+  }
+  function setEdgeSelected(id, selected) {
+    if (window.javaOnEdgeSelect) window.javaOnEdgeSelect(id, selected ? 'true' : 'false');
+  }
+
+  function onEdgeClick(id) {
+    const g = edgesLayer.querySelector(`.edge[data-id="${cssEscape(id)}"]`);
+    if (!g) return;
+    const wasSelected = g.classList.contains('selected');
+    clearSelection();
+    if (wasSelected) {
+      setEdgeSelected(id, false);
+    } else {
+      g.classList.add('selected');
+      setEdgeSelected(id, true);
+    }
+    if (window.javaOnEdgeClick) window.javaOnEdgeClick(id);
+  }
+
+  function cssEscape(s) {
+    return String(s).replace(/(["'\\\n\r\t])/g, '\\$1');
+  }
+
+  wrap.addEventListener('click', (e) => {
+    if (e.target.closest('.node') || e.target.closest('.edge')) return;
+    if (state.selectedNode) setNodeSelected(state.selectedNode, false);
+    if (state.selectedEdge) setEdgeSelected(state.selectedEdge, false);
+    clearSelection();
+  });
+
+  // ============================================================
+  // Layout-Wechsel
+  // ============================================================
+  layoutSel.addEventListener('change', () => {
+    const name = layoutSel.value;
+    try { window.javaOnLayoutChange(name); } catch (e) { console.error(e); }
+  });
+
+  // ============================================================
+  // PNG-Export
+  // ============================================================
+  const exportBtn = document.getElementById('export-png');
+
+  /**
+   * Erzeugt eine Standalone-Kopie des aktuellen SVG, inlined die nötigen
+   * CSS-Regeln und rastert sie über Image -> Canvas -> PNG-Download.
+   */
+  function exportPNG() {
+    if (!state.model) { return; }
+
+    // 1) Bounding-Box aller Knoten bestimmen
+    const nodes = state.model.nodes || [];
+    if (nodes.length === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    nodes.forEach((n) => {
+      const x = n.x || 0, y = n.y || 0;
+      const w = n.w || NODE_W, h = n.h || NODE_H;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + w > maxX) maxX = x + w;
+      if (y + h > maxY) maxY = y + h;
+    });
+    const pad = 30;
+    const bboxW = Math.max(1, maxX - minX) + 2 * pad;
+    const bboxH = Math.max(1, maxY - minY) + 2 * pad;
+    const offX = pad - minX;
+    const offY = pad - minY;
+
+    // 2) SVG klonen, Hintergrund + Styles inlinen
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    clone.setAttribute('width',  String(bboxW));
+    clone.setAttribute('height', String(bboxH));
+    clone.setAttribute('viewBox', `0 0 ${bboxW} ${bboxH}`);
+
+    // Background-Rect hinzufügen (sonst wäre der Hintergrund transparent)
+    const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bg.setAttribute('x', '0');
+    bg.setAttribute('y', '0');
+    bg.setAttribute('width',  String(bboxW));
+    bg.setAttribute('height', String(bboxH));
+    bg.setAttribute('fill', '#ffffff');
+    clone.insertBefore(bg, clone.firstChild);
+
+    // Style-Block mit allen visuell relevanten Regeln einfügen
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    styleEl.textContent = `
+      .node rect.body {
+        stroke: #455a64; stroke-width: 1.2;
+        rx: 6; ry: 6;
+      }
+      .node text.label {
+        font: 600 13px "Segoe UI", system-ui, sans-serif;
+        text-anchor: middle; dominant-baseline: central;
+        fill: #1f2933;
+      }
+      .edge path.visible {
+        stroke-width: 1.8; fill: none; opacity: 0.9;
+      }
+      .edge text.label {
+        font: 500 11px "Segoe UI", system-ui, sans-serif;
+        text-anchor: middle; dominant-baseline: central;
+        paint-order: stroke; stroke: #fff; stroke-width: 4;
+        fill: #1f2933;
+      }
+    `;
+    clone.insertBefore(styleEl, clone.firstChild);
+
+    // 3) Viewport-Transform anpassen: Versatz statt Pan/Zoom
+    const viewportClone = clone.querySelector('#viewport');
+    if (viewportClone) {
+      viewportClone.setAttribute('transform', `translate(${offX}, ${offY})`);
+    }
+
+    // 4) Serialisieren und in Image laden
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(clone);
+    const svgBlob = new Blob(
+      ['<?xml version="1.0" encoding="UTF-8"?>\n', svgString],
+      { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+
+    const img = new Image();
+    img.onload = function () {
+      try {
+        // 5) In Canvas zeichnen (2x für scharfe Darstellung)
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width  = Math.ceil(bboxW * scale);
+        canvas.height = Math.ceil(bboxH * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        ctx.drawImage(img, 0, 0, bboxW, bboxH);
+
+        // 6) Download auslösen
+        canvas.toBlob(function (blob) {
+          if (!blob) return;
+          const dlUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          const algo = (state.model.layout && state.model.layout.algorithm) || 'graph';
+          a.download = 'graph-' + algo + '.png';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(dlUrl); }, 1000);
+        }, 'image/png');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      console.error('PNG-Export fehlgeschlagen: SVG konnte nicht geladen werden.');
+      alert('PNG-Export fehlgeschlagen. Bitte Konsole prüfen.');
+    };
+    img.src = url;
+  }
+
+  exportBtn.addEventListener('click', exportPNG);
+
+  if (window.__model) window.__render();
+})();
+</script>
+</body>
+</html>

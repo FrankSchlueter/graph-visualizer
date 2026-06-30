@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<title>Graph Visualizer</title>
+<style>
+  :root {
+    --bg:        #f5f7fa;
+    --panel:     #ffffff;
+    --border:    #cfd8dc;
+    --text:      #1f2933;
+    --muted:     #607d8b;
+    --accent:    #1565c0;
+    --accent-2:  #0d47a1;
+    --selection: #ffb300;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100%;
+    overflow: hidden;
+  }
+  body { display: flex; flex-direction: column; }
+  header {
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex; gap: 16px; align-items: center;
+    flex: 0 0 auto;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 14px;
+    color: var(--accent);
+  }
+  header .stats { color: var(--muted); font-size: 12px; }
+  header label { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  header select, header button {
+    padding: 3px 6px;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: #fff;
+  }
+
+  .canvas-wrap {
+    flex: 1 1 auto;
+    overflow: hidden;
+    background:
+      linear-gradient(0deg, transparent 24%, rgba(0,0,0,0.04) 25%, rgba(0,0,0,0.04) 26%, transparent 27%, transparent 74%, rgba(0,0,0,0.04) 75%, rgba(0,0,0,0.04) 76%, transparent 77%),
+      linear-gradient(90deg, transparent 24%, rgba(0,0,0,0.04) 25%, rgba(0,0,0,0.04) 26%, transparent 27%, transparent 74%, rgba(0,0,0,0.04) 75%, rgba(0,0,0,0.04) 76%, transparent 77%);
+    background-size: 40px 40px;
+    cursor: grab;
+  }
+  .canvas-wrap.panning { cursor: grabbing; }
+
+  svg.canvas { width: 100%; height: 100%; display: block; user-select: none; }
+
+  /* Knoten */
+  .node rect.body {
+    stroke: #455a64;
+    stroke-width: 1.2;
+    cursor: pointer;
+    transition: filter 0.1s ease;
+    rx: 6;
+    ry: 6;
+  }
+  .node text.label {
+    font-size: 13px;
+    font-weight: 600;
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    fill: #1f2933;
+  }
+  .node:hover rect.body { filter: brightness(1.05); }
+  .node.selected rect.body {
+    stroke: var(--selection);
+    stroke-width: 3;
+  }
+
+  /* Knoten ist URL — gestrichelter Rand */
+  .node.is-url rect.body {
+    stroke-dasharray: 5 3;
+  }
+
+  /* Kanten */
+  .edge line {
+    stroke-width: 1.8;
+    fill: none;
+    cursor: pointer;
+    opacity: 0.85;
+  }
+  .edge line.hit {
+    stroke: transparent;
+    stroke-width: 14;
+  }
+  .edge text.label {
+    font-size: 11px;
+    font-weight: 500;
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    paint-order: stroke;
+    stroke: #fff;
+    stroke-width: 4;
+  }
+  .edge:hover line { stroke-width: 2.6; }
+  .edge.selected line:first-of-type {
+    stroke-width: 3;
+    filter: drop-shadow(0 0 2px var(--selection));
+  }
+  .edge.selected line:last-of-type { cursor: pointer; }
+
+  /* Tooltip */
+  #tooltip {
+    position: fixed;
+    display: none;
+    pointer-events: none;
+    background: rgba(33, 33, 33, 0.92);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    z-index: 1000;
+    max-width: 280px;
+    line-height: 1.4;
+    transition: opacity 0.1s ease;
+  }
+
+  /* Renderer-Hint */
+  #rendering {
+    position: fixed; inset: 0;
+    background: rgba(255,255,255,0.6);
+    display: flex; align-items: center; justify-content: center;
+    font: 14px sans-serif;
+    color: var(--muted);
+    z-index: 50;
+    pointer-events: none;
+  }
+  #rendering.hidden { display: none; }
+
+  /* Legende */
+  .legend {
+    display: flex; gap: 12px; font-size: 11px; color: var(--muted);
+  }
+  .legend .swatch {
+    display: inline-block; width: 12px; height: 12px;
+    vertical-align: middle;
+    border: 1px solid #888;
+    margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Graph Visualizer</h1>
+  <span class="stats" id="stats">…</span>
+  <label>Layout:
+    <select id="layout-select">
+      <option value="hierarchical">Hierarchical</option>
+      <option value="radial">Radial</option>
+      <option value="force">Force-Directed</option>
+    </select>
+  </label>
+  <span class="legend">
+    <span><span class="swatch" style="background:#FF0000"></span>A</span>
+    <span><span class="swatch" style="background:#FFFF00"></span>C/D/E</span>
+    <span><span class="swatch" style="background:#FFFFFF"></span>Sonstige</span>
+  </span>
+</header>
+
+<div class="canvas-wrap" id="canvas-wrap">
+  <svg class="canvas" id="svg-canvas" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrow-default" viewBox="0 0 10 10" refX="9" refY="5"
+              markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/>
+      </marker>
+    </defs>
+    <g id="viewport">
+      <g id="edges-layer"></g>
+      <g id="nodes-layer"></g>
+    </g>
+  </svg>
+</div>
+
+<div id="tooltip"></div>
+<div id="rendering">Rendering graph…</div>
+
+<!--INJECT-MODEL-->
+
+<script>
+(function () {
+  'use strict';
+
+  // ============================================================
+  // State
+  // ============================================================
+  const state = {
+    model: null,
+    nodesById: new Map(),
+    edgesById: new Map(),
+    selectedNode: null,
+    selectedEdge: null,
+    view: { tx: 0, ty: 0, scale: 1 },
+    panning: false,
+    panStart: null,
+  };
+
+  const NODE_W = 90;
+  const NODE_H = 40;
+
+  const svg         = document.getElementById('svg-canvas');
+  const viewport    = document.getElementById('viewport');
+  const edgesLayer  = document.getElementById('edges-layer');
+  const nodesLayer  = document.getElementById('nodes-layer');
+  const tooltipEl   = document.getElementById('tooltip');
+  const renderingEl = document.getElementById('rendering');
+  const statsEl     = document.getElementById('stats');
+  const layoutSel   = document.getElementById('layout-select');
+  const wrap        = document.getElementById('canvas-wrap');
+
+  // ============================================================
+  // Helper
+  // ============================================================
+  function svgEl(tag, attrs) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function escapeText(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function showTooltip(text, x, y) {
+    if (!text) { hideTooltip(); return; }
+    tooltipEl.textContent = text;
+    tooltipEl.style.display = 'block';
+    tooltipEl.style.opacity = '1';
+    let left = x + 12;
+    let top  = y - tooltipEl.offsetHeight - 12;
+    if (left + tooltipEl.offsetWidth  > window.innerWidth) left = x - tooltipEl.offsetWidth - 12;
+    if (top < 0) top = y + 16;
+    tooltipEl.style.left = left + 'px';
+    tooltipEl.style.top  = top  + 'px';
+  }
+  function hideTooltip() {
+    tooltipEl.style.opacity = '0';
+    tooltipEl.style.display = 'none';
+  }
+
+  // ============================================================
+  // Pan / Zoom
+  // ============================================================
+  function applyTransform() {
+    viewport.setAttribute('transform',
+      `translate(${state.view.tx}, ${state.view.ty}) scale(${state.view.scale})`);
+  }
+
+  wrap.addEventListener('mousedown', (e) => {
+    // Pan nur starten, wenn nicht auf ein Node/Edge geklickt wurde
+    if (e.target.closest('.node') || e.target.closest('.edge')) return;
+    state.panning = true;
+    state.panStart = { x: e.clientX - state.view.tx, y: e.clientY - state.view.ty };
+    wrap.classList.add('panning');
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!state.panning) return;
+    state.view.tx = e.clientX - state.panStart.x;
+    state.view.ty = e.clientY - state.panStart.y;
+    applyTransform();
+  });
+  window.addEventListener('mouseup', () => {
+    state.panning = false;
+    wrap.classList.remove('panning');
+  });
+  wrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    const rect = svg.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    // Zoom um Mauszeiger
+    state.view.tx = mx - (mx - state.view.tx) * factor;
+    state.view.ty = my - (my - state.view.ty) * factor;
+    state.view.scale *= factor;
+    state.view.scale = Math.max(0.2, Math.min(4, state.view.scale));
+    applyTransform();
+  }, { passive: false });
+
+  // ============================================================
+  // Rendering
+  // ============================================================
+  window.__render = function () {
+    renderingEl.classList.remove('hidden');
+    setTimeout(doRender, 16);
+  };
+
+  function doRender() {
+    state.model = window.__model;
+    if (!state.model) {
+      renderingEl.textContent = 'No model loaded.';
+      return;
+    }
+
+    state.nodesById.clear();
+    state.edgesById.clear();
+    (state.model.nodes || []).forEach(n => state.nodesById.set(n.id, n));
+    (state.model.edges || []).forEach(e => state.edgesById.set(e.id, e));
+
+    // Stats + Layout-Dropdown synchronisieren
+    statsEl.textContent =
+      `${state.model.stats.nodes} Knoten, ${state.model.stats.edges} Kanten` +
+      (state.model.layout ? ` · ${state.model.layout.algorithm} (${Math.round(state.model.layout.width)}×${Math.round(state.model.layout.height)})` : '');
+    if (state.model.layout && state.model.layout.algorithm) {
+      layoutSel.value = state.model.layout.algorithm;
+    }
+
+    // Reset
+    state.selectedNode = null;
+    state.selectedEdge = null;
+    edgesLayer.innerHTML = '';
+    nodesLayer.innerHTML = '';
+
+    drawEdges(state.model.edges || []);
+    drawNodes(state.model.nodes || []);
+
+    // Auto-Zentrieren
+    fitToView();
+
+    renderingEl.classList.add('hidden');
+  }
+
+  function drawNodes(nodes) {
+    nodes.forEach((n) => {
+      const g = svgEl('g', {
+        class: 'node' + (n.url ? ' is-url' : ''),
+        'data-id': n.id,
+        'data-url': n.url || '',
+        transform: `translate(${n.x}, ${n.y})`
+      });
+      const rect = svgEl('rect', {
+        class: 'body',
+        width:  n.w || NODE_W,
+        height: n.h || NODE_H,
+        fill: n.color || '#cccccc',
+        stroke: '#455a64',
+      });
+      const text = svgEl('text', {
+        class: 'label',
+        x: (n.w || NODE_W) / 2,
+        y: (n.h || NODE_H) / 2,
+      });
+      text.textContent = n.name || n.id;
+      g.appendChild(rect);
+      g.appendChild(text);
+      nodesLayer.appendChild(g);
+
+      g.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onNodeClick(n.id, n.url || null);
+      });
+      g.addEventListener('mouseenter', (e) => {
+        if (n.tooltip) showTooltip(n.tooltip, e.clientX, e.clientY);
+      });
+      g.addEventListener('mousemove', (e) => {
+        if (n.tooltip) showTooltip(n.tooltip, e.clientX, e.clientY);
+      });
+      g.addEventListener('mouseleave', hideTooltip);
+    });
+  }
+
+  function drawEdges(edges) {
+    edges.forEach((e) => {
+      const from = state.nodesById.get(e.from);
+      const to   = state.nodesById.get(e.to);
+      if (!from || !to) return;
+
+      const fx = (from.x || 0) + (from.w || NODE_W) / 2;
+      const fy = (from.y || 0) + (from.h || NODE_H) / 2;
+      const tx = (to.x   || 0) + (to.w   || NODE_W) / 2;
+      const ty = (to.y   || 0) + (to.h   || NODE_H) / 2;
+
+      // Linie so kürzen, dass sie nicht in die Box läuft
+      const trimmed = trimToBox(fx, fy, tx, ty,
+        (from.w || NODE_W) / 2, (from.h || NODE_H) / 2,
+        (to.w   || NODE_W) / 2, (to.h   || NODE_H) / 2);
+
+      const g = svgEl('g', {
+        class: 'edge',
+        'data-id': e.id,
+      });
+
+      const visible = svgEl('line', {
+        x1: trimmed.x1, y1: trimmed.y1,
+        x2: trimmed.x2, y2: trimmed.y2,
+        stroke: e.color || '#000000',
+        'marker-end': 'url(#arrow-default)',
+      });
+      const hit = svgEl('line', {
+        class: 'hit',
+        x1: trimmed.x1, y1: trimmed.y1,
+        x2: trimmed.x2, y2: trimmed.y2,
+      });
+      const label = svgEl('text', {
+        class: 'label',
+        x: (trimmed.x1 + trimmed.x2) / 2,
+        y: (trimmed.y1 + trimmed.y2) / 2 - 6,
+      });
+      label.textContent = e.name || '';
+
+      g.appendChild(visible);
+      g.appendChild(hit);
+      g.appendChild(label);
+      edgesLayer.appendChild(g);
+
+      g.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        onEdgeClick(e.id);
+      });
+      g.addEventListener('mouseenter', (evt) => {
+        if (e.tooltip) showTooltip(e.tooltip, evt.clientX, evt.clientY);
+      });
+      g.addEventListener('mousemove', (evt) => {
+        if (e.tooltip) showTooltip(e.tooltip, evt.clientX, evt.clientY);
+      });
+      g.addEventListener('mouseleave', hideTooltip);
+    });
+  }
+
+  function trimToBox(x1, y1, x2, y2, hw1, hh1, hw2, hh2) {
+    function shorten(sx, sy, ex, ey, hw, hh) {
+      const dx = ex - sx, dy = ey - sy;
+      const len = Math.max(0.001, Math.sqrt(dx * dx + dy * dy));
+      // Schnitt mit Ellipse (genähert durch Box mit Sicherheitsmarge)
+      const margin = 1.05;
+      const t = Math.min(1,
+        Math.max(hw * margin / Math.abs(dx || 0.001),
+                 hh * margin / Math.abs(dy || 0.001)));
+      const useT = Math.min(1, Math.max(0, t));
+      return { x: sx + dx * useT / len * len, y: sy + dy * useT / len * len };
+    }
+    // Vereinfachung: gleichmäßiges Verkürzen an beiden Enden
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.max(0.001, Math.sqrt(dx * dx + dy * dy));
+    const ux = dx / len, uy = dy / len;
+    const s1 = Math.min(hw1, hh1) * 0.65;
+    const s2 = Math.min(hw2, hh2) * 0.65;
+    return {
+      x1: x1 + ux * s1,
+      y1: y1 + uy * s1,
+      x2: x2 - ux * s2,
+      y2: y2 - uy * s2,
+    };
+  }
+
+  function fitToView() {
+    if (!state.model || !state.model.nodes || state.model.nodes.length === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    state.model.nodes.forEach(n => {
+      const x = n.x || 0, y = n.y || 0;
+      const w = n.w || NODE_W, h = n.h || NODE_H;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + w > maxX) maxX = x + w;
+      if (y + h > maxY) maxY = y + h;
+    });
+    const bboxW = Math.max(1, maxX - minX);
+    const bboxH = Math.max(1, maxY - minY);
+    const rect = svg.getBoundingClientRect();
+    const scale = Math.min(rect.width / (bboxW + 80), rect.height / (bboxH + 80), 1.5);
+    state.view.scale = scale;
+    state.view.tx = (rect.width  - bboxW * scale) / 2 - minX * scale;
+    state.view.ty = (rect.height - bboxH * scale) / 2 - minY * scale;
+    applyTransform();
+  }
+
+  // ============================================================
+  // Selektion / Callbacks
+  // ============================================================
+  function clearSelection() {
+    nodesLayer.querySelectorAll('.node.selected').forEach(n => n.classList.remove('selected'));
+    edgesLayer.querySelectorAll('.edge.selected').forEach(e => e.classList.remove('selected'));
+  }
+
+  function onNodeClick(id, url) {
+    const g = nodesLayer.querySelector(`.node[data-id="${cssEscape(id)}"]`);
+    if (!g) return;
+    const wasSelected = g.classList.contains('selected');
+    clearSelection();
+    if (wasSelected) {
+      setNodeSelected(id, false);
+    } else {
+      g.classList.add('selected');
+      setNodeSelected(id, true);
+    }
+    if (window.__javaOnNodeClick) window.__javaOnNodeClick(id, url || '');
+  }
+
+  function setNodeSelected(id, selected) {
+    if (window.__javaOnNodeSelect) window.__javaOnNodeSelect(id, selected ? 'true' : 'false');
+  }
+  function setEdgeSelected(id, selected) {
+    if (window.__javaOnEdgeSelect) window.__javaOnEdgeSelect(id, selected ? 'true' : 'false');
+  }
+
+  function onEdgeClick(id) {
+    const g = edgesLayer.querySelector(`.edge[data-id="${cssEscape(id)}"]`);
+    if (!g) return;
+    const wasSelected = g.classList.contains('selected');
+    clearSelection();
+    if (wasSelected) {
+      setEdgeSelected(id, false);
+    } else {
+      g.classList.add('selected');
+      setEdgeSelected(id, true);
+    }
+    if (window.__javaOnEdgeClick) window.__javaOnEdgeClick(id);
+  }
+
+  function cssEscape(s) {
+    return String(s).replace(/(["'\\\n\r\t])/g, '\\$1');
+  }
+
+  // Klick auf leere Fläche hebt Selektion auf
+  wrap.addEventListener('click', (e) => {
+    if (e.target.closest('.node') || e.target.closest('.edge')) return;
+    if (state.selectedNode) setNodeSelected(state.selectedNode, false);
+    if (state.selectedEdge) setEdgeSelected(state.selectedEdge, false);
+    clearSelection();
+  });
+
+  // ============================================================
+  // Layout-Wechsel
+  // ============================================================
+  layoutSel.addEventListener('change', () => {
+    const name = layoutSel.value;
+    if (window.__javaOnLayoutChange) window.__javaOnLayoutChange(name);
+  });
+
+  // Initial-Render, falls Modell schon vorhanden
+  if (window.__model) window.__render();
+})();
+</script>
+</body>
+</html>
